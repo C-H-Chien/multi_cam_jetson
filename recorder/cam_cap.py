@@ -2,6 +2,8 @@ import os
 import csv
 import json
 import time
+import subprocess
+from contextlib import ExitStack
 import signal
 import queue
 import argparse
@@ -1040,6 +1042,110 @@ class RecordingSession:
         }
 
 
+def run_sync8(cfg):
+    """Record qualified pairs from two V4L2 wide streams on one Jetson."""
+    cameras = normalize_camera_configs(cfg)
+    if len(cameras) != 2 or cameras[0]["device"] == cameras[1]["device"]:
+        raise ValueError("--sync8 requires two distinct enabled boards")
+    if any(int(cam.get("channel", -1)) != -1 for cam in cameras):
+        raise ValueError("--sync8 requires wide output on both boards")
+    recording = normalize_recording_config(cfg["recording"])
+    recording.update(container_fps=40, save_timestamps=True)
+    dirname = os.path.join(recording["output_dir"], datetime.now().strftime("session_%Y%m%d_%H%M%S_%f"))
+    os.makedirs(dirname)
+    print("Session:", dirname, flush=True)
+    boards = []
+    pairs = 0
+    sources, writers, commands = [], [], []
+    previous = [0, 0]
+    intervals = [0, 0]
+    timeout = float(cfg["system"]["graceful_shutdown_timeout_sec"])
+
+    def read(i):
+        ok, frame, wall, _ = sources[i].read()
+        if not ok:
+            raise RuntimeError(f"Board {i} capture failed")
+        # OpenCV's V4L2 backend returns the dequeued buffer timestamp in ms.
+        stamp = round(sources[i].cap.get(cv2.CAP_PROP_POS_MSEC) * 1_000_000)
+        age = time.monotonic_ns() - stamp
+        if stamp <= previous[i] or not 0 <= age < 1_000_000_000:
+            raise RuntimeError(f"Board {i} has no usable monotonic V4L2 timestamp")
+        intervals[i] = stamp - previous[i]
+        previous[i] = stamp
+        return frame, wall, stamp
+
+    def set_rate(command, rate):
+        subprocess.run(command + ["-c", f"frame_rate={rate}"], check=True, timeout=3)
+
+    def finish(writer):
+        boards.append(writer.stop(timeout))
+
+    try:
+        with ExitStack() as stack:
+            for cam in cameras:
+                source = CameraSource(cam)
+                stack.callback(source.release)
+                size = source.open()
+                if size != (5120, 800):
+                    raise RuntimeError(f"Expected 5120x800 wide capture, got {size}")
+                sources.append(source)
+                command = ["v4l2-ctl", "-d", str(cam["device"])]
+                commands.append(command)
+                for control, value in (("frame_rate", 40), ("exposure", 400)):
+                    output = subprocess.check_output(command + ["-C", control], text=True)
+                    original = int(output.strip().split(":")[-1])
+                    stack.callback(subprocess.run, command + ["-c", f"{control}={original}"], check=True)
+                    subprocess.run(command + ["-c", f"{control}={value}"], check=True)
+                writer = WideStreamRecorder(cam["id"], size, recording, 40,
+                                            board_output_path(dirname, cam["id"], recording))
+                stack.callback(finish, writer)
+                if not writer.start():
+                    raise RuntimeError(f"Could not open writer for {cam['id']}")
+                writers.append(writer)
+
+            frames = [read(0), read(1)]
+            qualified = 0
+            rate = 40
+            last_good = time.monotonic()
+            while not stop_event.is_set():
+                if time.monotonic() - last_good > 15:
+                    raise RuntimeError("No qualified EOF pairs for 15 seconds")
+                skew = frames[1][2] - frames[0][2]
+                if abs(skew) > 12_500_000:
+                    qualified = 0
+                    older = int(skew < 0)
+                    frames[older] = read(older)
+                    continue
+                # A late follower needs a shorter frame period.
+                target = 40 if abs(skew) <= 750_000 else (41 if skew > 0 else 39)
+                if target != rate:
+                    set_rate(commands[1], target)
+                    rate = target
+                if rate == 40 and all(abs(dt - 25_000_000) < 350_000 for dt in intervals):
+                    qualified += 1
+                else:
+                    qualified = 0
+                if qualified >= 5:
+                    if pairs == 0:
+                        print("EOF lock acquired; recording", flush=True)
+                    for writer, (frame, wall, stamp) in zip(writers, frames):
+                        writer.enqueue(frame, pairs, wall, stamp)
+                    pairs += 1
+                    last_good = time.monotonic()
+                frames = [read(0), read(1)]
+    finally:
+        complete = len(boards) == 2 and pairs > 0 and all(
+            b["written_frames"] == pairs and not b["writer_thread_alive_at_stop"] for b in boards)
+        info = dict(session_id=os.path.basename(dirname), boards=boards, recording=recording,
+                    paired_frames=pairs, all_pairs_written=complete,
+                    timing_note="Pair by capture_frame_id. timestamp_mono_ns is V4L2 EOF.")
+        with open(os.path.join(dirname, "session_info.json"), "w") as out:
+            json.dump(info, out, indent=2)
+    if not complete:
+        raise RuntimeError("Incomplete paired recording; see session_info.json")
+    return 0
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Wide capture recorder (configurable MKV encoders)")
     parser.add_argument(
@@ -1048,6 +1154,7 @@ def parse_args():
         default="cam_cap_config.json",
         help="Path to config JSON file (default: cam_cap_config.json)",
     )
+    parser.add_argument("--sync8", action="store_true", help="Record EOF-aligned pairs from two quad boards at 40 fps")
     return parser.parse_args()
 
 
@@ -1079,6 +1186,9 @@ def run():
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
+
+    if args.sync8:
+        return run_sync8(cfg)
 
     session = RecordingSession(cfg)
     session_summary = None
