@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.18)
+project(b0267_record LANGUAGES CXX)
+
+find_package(BCamSync CONFIG REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgcodecs)
+find_package(Threads REQUIRED)
+add_executable(record record.cpp)
+target_compile_features(record PRIVATE cxx_std_17)
+target_compile_options(record PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(record PRIVATE BCamSync::bcamsync opencv_core opencv_imgcodecs Threads::Threads)
+
+find_path(X264_INCLUDE_DIR x264.h)
+find_library(X264_LIBRARY x264)
+if(X264_INCLUDE_DIR AND X264_LIBRARY)
+    target_compile_definitions(record PRIVATE HAVE_X264)
+    target_include_directories(record PRIVATE ${X264_INCLUDE_DIR})
+    target_link_libraries(record PRIVATE ${X264_LIBRARY})
+endif()

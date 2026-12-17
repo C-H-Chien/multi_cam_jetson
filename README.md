@@ -1,7 +1,19 @@
 # Multiple Arducam Camera System on a Jetson Orin
 Research @ LEMS, Brown University <br />
 
-This repository is home to various code that works with multiple Arducam cameras on a Jetson Orin. Currently, a [Arducam Quadrascopic camera bundle kit](https://www.arducam.com/arducam-1mp4-quadrascopic-camera-bundle-kit-for-raspberry-pi-nvidia-jetson-nano-xavier-nx-four-ov9281-global-shutter-monochrome-camera-modules-and-camarray-camera-hat.html) (Arducam Jetvariety OV9281 cameras) is adopted to stream 4 synchronized HD images at 45 FPS to a Jetson Orin Nano, which can be extended to two quadrascopic cameras to stream 8 (almost synchronized) HD images at 45 FPS. 
+## Project overview
+
+This repository is home to various code that works with multiple Arducam cameras on a Jetson Orin. Currently, a [Arducam Quadrascopic camera bundle kit](https://www.arducam.com/arducam-1mp4-quadrascopic-camera-bundle-kit-for-raspberry-pi-nvidia-jetson-nano-xavier-nx-four-ov9281-global-shutter-monochrome-camera-modules-and-camarray-camera-hat.html) (Arducam Jetvariety OV9281 cameras) is adopted to stream 4 synchronized HD images at 45 FPS to a Jetson Orin Nano, which can be extended to two quadrascopic cameras to stream 8 (almost synchronized) HD images at 45 FPS.
+
+## Synchronized recording with B-CamSync
+
+The [standalone B0267 recorder](b0267/README.md) captures eight views from two boards on Jetson Orin Nano. It waits for B-CamSync to report readiness, then saves two 5120×800 grayscale streams and a paired timestamp index in `recordings/`. The default is **H.264 at 30 fps** using software x264.
+
+```sh
+./b0267/record.sh --seconds 60
+```
+
+Omit `--seconds` to record until Ctrl+C. Use `--codec mjpeg` for MJPEG.
 
 ## Streaming 8 images
 The python code `arducam_pair_displayer.py` demonstrates how eight images are read using two quadrascopic cameras connected to the two CSI-MIPI interfaces on the Jetson side. Pressing `g` with root previlege enables saving 8 images to a specified output directory.
