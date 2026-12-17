@@ -28,7 +28,7 @@ void interrupt(int) { interrupted = 1; }
 
 struct Options {
     fs::path out;
-    std::string codec = "mjpeg";
+    std::string codec = "h264";
     int seconds = 0, exposure = 400;
     std::optional<int> quality, crf;
 };
@@ -39,8 +39,8 @@ Options parse(int argc, char** argv) {
         std::string key = argv[i];
         if (key == "--help") {
             std::cout << "record.sh [--seconds N] [--out NEW_DIR] [--exposure 1..1000]\n"
-                         "          [--codec mjpeg --quality 1..100 | --codec h264 --crf 1..51]\n"
-                         "Record /dev/video0 and /dev/video1 at " << fps << " fps. Default: until Ctrl+C.\n";
+                         "          [--codec h264 [--crf 1..51] | --codec mjpeg [--quality 1..100]]\n"
+                         "By default, record both boards in H.264 at " << fps << " fps until Ctrl+C.\n";
             std::exit(0);
         }
         if (++i == argc) throw std::runtime_error("Missing value for " + key);
