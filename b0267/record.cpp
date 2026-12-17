@@ -1,4 +1,5 @@
 #include "sync.hpp"
+#include "pair_writer.hpp"
 #ifdef HAVE_X264
 #include "h264.hpp"
 #endif
@@ -12,7 +13,6 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <iostream>
 #include <optional>
@@ -109,7 +109,7 @@ public:
         if (worker.joinable()) worker.join();
     }
 
-    void start(const Options& o, const std::atomic<bool>& recording) {
+    void start(const Options& o, std::atomic<bool>& recording) {
         worker = std::thread([&] {
             try {
                 camera.warmup(o.exposure);
@@ -123,7 +123,14 @@ public:
                     Image image{frame.sequence, frame.eof_ns, cv::Mat(height, width, CV_8UC1)};
                     std::memcpy(image.pixels.data, frame.pixels, width * height);
                     std::lock_guard guard(lock);
-                    if (images.size() == 8) throw std::runtime_error("Recording queue full");
+                    if (images.size() == 8) {
+                        // Stop feeding the encoder, but keep timing live through session.stop().
+                        recording = false;
+                        failure = std::make_exception_ptr(std::runtime_error(
+                            "Raw capture queue full (8 frames) at sequence " + std::to_string(frame.sequence)));
+                        changed.notify_one();
+                        continue;
+                    }
                     images.push_back(std::move(image));
                     changed.notify_one();
                 }
@@ -151,18 +158,6 @@ public:
     }
 };
 
-std::ofstream output(const fs::path& path) {
-    std::ofstream file(path, std::ios::binary);
-    file.exceptions(std::ios::badbit | std::ios::failbit);
-    return file;
-}
-
-struct Encoded {
-    unsigned sequence;
-    int64_t eof_ns;
-    std::vector<unsigned char> bytes;
-};
-
 Encoded jpeg(const Image& image, int quality) {
     Encoded result{image.sequence, image.eof_ns, {}};
     if (!cv::imencode(".jpg", image.pixels, result.bytes, {cv::IMWRITE_JPEG_QUALITY, quality}))
@@ -171,7 +166,7 @@ Encoded jpeg(const Image& image, int quality) {
 }
 
 void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession& session,
-            std::atomic<bool>& recording) {
+            std::atomic<bool>& recording, PairWriter& writer) {
 #ifdef HAVE_X264
     std::optional<H264Encoder> enc0, enc1;
     if (o.codec == "h264") {
@@ -179,30 +174,12 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
         enc1.emplace(o.crf.value_or(23));
     }
 #endif
-    auto left = output(o.out / ("board0." + o.codec));
-    auto right = output(o.out / ("board1." + o.codec));
-    auto csv = output(o.out / "pairs.csv");
-    csv << "pair,seq0,eof0_ns,offset0,bytes0,seq1,eof1_ns,offset1,bytes1,delta_ns\n";
     std::cout << "B-CamSync ready. Recording " << o.codec << " to " << fs::absolute(o.out) << std::endl;
     recording = true;
-    using Pair = std::pair<Encoded, Encoded>;
     std::deque<std::future<Pair>> pending;
-    int64_t count = 0;
-    auto write_pair = [&](const Encoded& x, const Encoded& y) {
-        auto delta = y.eof_ns - x.eof_ns;
-        auto pos0 = left.tellp(), pos1 = right.tellp();
-        left.write(reinterpret_cast<const char*>(x.bytes.data()), x.bytes.size());
-        right.write(reinterpret_cast<const char*>(y.bytes.data()), y.bytes.size());
-        csv << count << ',' << x.sequence << ',' << x.eof_ns << ',' << pos0 << ',' << x.bytes.size()
-            << ',' << y.sequence << ',' << y.eof_ns << ',' << pos1 << ',' << y.bytes.size()
-            << ',' << delta << '\n';
-        if (++count % fps == 0)
-            std::cout << count << " pairs, EOF delta " << delta / 1000 << " us" << std::endl;
-    };
     auto drain_jpeg = [&] {
-        auto pair = pending.front().get();
+        writer.submit(pending.front().get());
         pending.pop_front();
-        write_pair(pair.first, pair.second);
     };
     for (int64_t i = 0; !interrupted && (!o.seconds || i < int64_t(o.seconds) * fps); ++i) {
         auto x = a.take(), y = b.take();
@@ -221,7 +198,7 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
             // Parallelize across boards. Keep successive frames on each encoder ordered.
             auto first = std::async(std::launch::async, [&] { return enc0->encode(x.pixels.data, i); });
             auto second = enc1->encode(y.pixels.data, i);
-            write_pair({x.sequence, x.eof_ns, first.get()}, {y.sequence, y.eof_ns, std::move(second)});
+            writer.submit({{x.sequence, x.eof_ns, first.get()}, {y.sequence, y.eof_ns, std::move(second)}});
             continue;
         }
 #endif
@@ -232,10 +209,6 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
     }
     recording = false;
     while (!pending.empty()) drain_jpeg();
-    left.close();
-    right.close();
-    csv.close();
-    std::cout << "Saved " << count << " pairs" << std::endl;
 }
 
 void run(const Options& o) {
@@ -254,25 +227,27 @@ void run(const Options& o) {
 
     bcamsync::SyncSession session(config(), "jetson", {{"board0", a.timing}, {"board1", b.timing}});
     session.start();
-    try {
-        const auto end = std::chrono::steady_clock::now() + 90s;
-        while (!interrupted) {
-            a.check();
-            b.check();
-            auto status = session.status();
-            if (!status.fault.empty()) throw std::runtime_error(status.fault);
-            if (status.ready) {
-                record(o, a, b, session, recording);
-                break;
+    const auto end = std::chrono::steady_clock::now() + 90s;
+    while (!interrupted) {
+        a.check();
+        b.check();
+        auto status = session.status();
+        if (!status.fault.empty()) throw std::runtime_error(status.fault);
+        if (status.ready) {
+            PairWriter writer(o.out, o.codec, fps);
+            try {
+                record(o, a, b, session, recording, writer);
+            } catch (...) {
+                recording = false;
+                throw;
             }
-            if (std::chrono::steady_clock::now() >= end)
-                throw std::runtime_error("Timed out waiting for B-CamSync readiness");
-            std::cout << "B-CamSync: " << status.state << std::endl;
-            std::this_thread::sleep_for(1s);
+            writer.finish();
+            break;
         }
-    } catch (...) {
-        recording = false;
-        throw;
+        if (std::chrono::steady_clock::now() >= end)
+            throw std::runtime_error("Timed out waiting for B-CamSync readiness");
+        std::cout << "B-CamSync: " << status.state << std::endl;
+        std::this_thread::sleep_for(1s);
     }
     session.stop();
 }
