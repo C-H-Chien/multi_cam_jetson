@@ -72,8 +72,6 @@ public:
     }
 
     void start() {
-        call(VIDIOC_G_CTRL, &rate);
-        call(VIDIOC_G_CTRL, &exposure);
         v4l2_format f{};
         f.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         auto& pix = f.fmt.pix;
@@ -85,6 +83,9 @@ public:
             pix.pixelformat != V4L2_PIX_FMT_GREY)
             throw std::runtime_error(path + ": expected packed 5120x800 GREY");
 
+        // Selecting this mode changes the driver's allowed frame rates.
+        call(VIDIOC_G_CTRL, &rate);
+        call(VIDIOC_G_CTRL, &exposure);
         v4l2_requestbuffers req{};
         req.count = 8;
         req.type = f.type;

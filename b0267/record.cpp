@@ -125,7 +125,7 @@ public:
     Image take() {
         std::unique_lock guard(lock);
         if (!changed.wait_for(guard, 3s, [&] { return failure || !images.empty(); }))
-            throw std::runtime_error("Timed out waiting for JPEG");
+            throw std::runtime_error("Timed out waiting for a camera frame");
         if (failure) std::rethrow_exception(failure);
         Image result = std::move(images.front());
         images.pop_front();
@@ -158,7 +158,7 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
     auto right = output(o.out / "board1.mjpeg");
     auto csv = output(o.out / "pairs.csv");
     csv << "pair,seq0,eof0_ns,offset0,bytes0,seq1,eof1_ns,offset1,bytes1,delta_ns\n";
-    std::cout << "Recording " << fs::absolute(o.out) << std::endl;
+    std::cout << "B-CamSync ready. Recording " << fs::absolute(o.out) << std::endl;
     recording = true;
     using Pair = std::pair<Encoded, Encoded>;
     std::deque<std::future<Pair>> pending;
