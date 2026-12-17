@@ -14,17 +14,32 @@ export CMAKE_PREFIX_PATH="$HOME/bcam-env/lib/python3.11/site-packages"
 ./b0267/verify.sh recordings/test01
 ```
 
-For continuous recording, run `./b0267/record.sh` and press Ctrl+C to finish pending pairs and close the files. The default output directory is `recordings/YYYYMMDD-HHMMSS` under the current directory. An explicit `--out` must name a new directory. Check free space before long runs. A 10-second test at quality 70 used about 177 MiB for both boards combined. Image content affects file size.
+For software H.264, install `libx264-dev` before running the script and `ffmpeg` for its `ffprobe` verifier. CMake detects the x264 headers and library at configure time. An H.264 request fails explicitly if the build lacks x264.
+
+```sh
+./b0267/record.sh --codec h264 --seconds 60 --out recordings/test02
+./b0267/verify.sh recordings/test02
+```
+
+For continuous recording, omit `--seconds` and press Ctrl+C to finish pending pairs and close the files. The default output directory is `recordings/YYYYMMDD-HHMMSS` under the current directory. An explicit `--out` must name a new directory. Check free space before long runs.
 
 - `--seconds N` saves N × 30 pairs after B-CamSync reports ready. Calibration time is excluded.
-- `--quality N` controls JPEG quality from 1 through 100, default 70.
+- `--codec mjpeg` is the default. `--quality N` controls JPEG quality from 1 through 100, default 70.
+- `--codec h264` uses two CPU encoders. `--crf N` sets the x264 constant rate factor from 1 through 51, default 23. Lower values retain more detail and generally increase file size.
 - `--exposure N` sets both boards' V4L2 exposure control after streaming begins, default 400. The recorder accepts 1 through 1000 to leave room for frame-length adjustments.
 
 ## Files and checks
 
 - `board0.mjpeg` and `board1.mjpeg` contain consecutive grayscale JPEGs in pair order. For playback with FFplay, use `ffplay -f mjpeg -framerate 30 recordings/test01/board0.mjpeg`.
-- `pairs.csv` has one row per pair, starting at zero. For each board it gives the driver sequence, original V4L2 end-of-frame timestamp in nanoseconds, byte offset and JPEG size. `delta_ns` is board 1 time minus board 0 time. Use these timestamps for timing analysis. The elementary MJPEG streams have no embedded clock.
-- `verify.sh` needs GStreamer tools with `jpegparse` and `jpegdec`. It checks sequence continuity, cadence, timestamp differences, index offsets and file sizes, then decodes both streams and checks total GRAY8 output sizes. For earlier 40 fps recordings, run `./b0267/verify.sh RECORDING_DIR 40`.
+- `board0.h264` and `board1.h264` contain Annex B elementary streams. Play with `ffplay recordings/test02/board0.h264`. To seek to a specific frame, decode from the preceding keyframe. The maximum keyframe interval is 60 frames.
+- `pairs.csv` has one row per pair, starting at zero. For each board it gives the driver sequence, original V4L2 end-of-frame timestamp in nanoseconds, byte offset and encoded byte count. `delta_ns` is board 1 time minus board 0 time. Use these timestamps for timing analysis.
+- `verify.sh` checks sequence continuity, cadence, timestamp differences, index offsets and file sizes. For H.264, it uses FFprobe to decode each frame and compare dimensions, packet positions and sizes with the index. For MJPEG, it uses GStreamer tools with `jpegparse` and `jpegdec` to check total decoded GRAY8 output sizes. For earlier 40 fps recordings, run `./b0267/verify.sh RECORDING_DIR 40`.
+
+## Jetson Orin Nano measurements
+
+With the 15 W power profile, two 5120×800 boards and exposure 400, x264 at CRF 23 recorded 1,800 consecutive pairs in a 60-second test. Both streams decoded fully. Together they used 288 MiB. A separate 10-second MJPEG run at quality 70 used 176 MiB for 300 pairs. These runs measured different frames. Storage and encoding throughput depend on motion, detail and noise.
+
+Each x264 encoder reads full-range grayscale directly, using the `ultrafast` preset, `zerolatency` tuning and three slice threads. Encoding runs concurrently across boards. Each stream emits one access unit per frame in capture order. The cameras continue supplying timing to B-CamSync during encoding and disk writes.
 
 ## Timing contract
 
