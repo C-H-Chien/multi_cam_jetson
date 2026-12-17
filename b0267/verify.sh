@@ -8,7 +8,11 @@ if [[ $fps != 30 && $fps != 40 ]]; then
     echo "Expected 30 or 40 fps" >&2
     exit 1
 fi
-pairs=$(awk -F, -v fps="$fps" -v size0="$(stat -c %s board0.mjpeg)" -v size1="$(stat -c %s board1.mjpeg)" '
+codec=mjpeg
+if [[ -f board0.h264 ]]; then codec=h264; fi
+size0=$(stat -c %s "board0.$codec")
+size1=$(stat -c %s "board1.$codec")
+pairs=$(awk -F, -v fps="$fps" -v size0="$size0" -v size1="$size1" '
     BEGIN { period=int(1e9/fps) }
     function valid(dt) { return dt >= period-250000 && dt <= period+250000 }
     NR == 1 { next }
@@ -24,21 +28,45 @@ pairs=$(awk -F, -v fps="$fps" -v size0="$(stat -c %s board0.mjpeg)" -v size1="$(
     END {
         if (bad) exit 1
         if (NR < 2 || size0 != pos0 || size1 != pos1) {
-            print "Empty recording or MJPEG file size mismatch" > "/dev/stderr"
+            print "Empty recording or video file size mismatch" > "/dev/stderr"
             exit 1
         }
         print NR-1
     }
 ' pairs.csv)
 
-for video in board{0,1}.mjpeg; do
-    bytes=$(gst-launch-1.0 -q filesrc location="$video" ! jpegparse ! jpegdec ! \
-        video/x-raw,format=GRAY8,width=5120,height=800 ! fdsink fd=1 sync=false | wc -c)
-    if (( bytes != pairs * 5120 * 800 )); then
-        echo "$video: decoded size mismatch" >&2
-        exit 1
+for board in 0 1; do
+    video="board$board.$codec"
+    if [[ $codec == h264 ]]; then
+        ffprobe -v error -show_entries frame=width,height,pkt_pos,pkt_size -of compact=p=0 "$video" |
+            awk -F'|' -v col=$((4+4*board)) -v n="$pairs" -v file="$video" '
+                BEGIN { getline header < "pairs.csv" }
+                /pkt_pos=/ {
+                    split("", fields)
+                    for (i=1; i<=NF; ++i) {
+                        split($i, kv, "=")
+                        fields[kv[1]]=kv[2]
+                    }
+                    getline row < "pairs.csv"
+                    split(row, idx, ",")
+                    ++frames
+                    if (fields["width"] != 5120 || fields["height"] != 800 ||
+                        fields["pkt_pos"] != idx[col] || fields["pkt_size"] != idx[col+1]) {
+                        print file ": invalid decoded frame " frames > "/dev/stderr"
+                        exit 1
+                    }
+                }
+                END { if (frames != n) { print file ": frame count mismatch" > "/dev/stderr"; exit 1 } }
+            '
+    else
+        bytes=$(gst-launch-1.0 -q filesrc location="$video" ! jpegparse ! jpegdec ! \
+            video/x-raw,format=GRAY8,width=5120,height=800 ! fdsink fd=1 sync=false | wc -c)
+        if (( bytes != pairs * 5120 * 800 )); then
+            echo "$video: decoded size mismatch" >&2
+            exit 1
+        fi
     fi
-    echo "$video: decoded $pairs frames at 5120x800 GRAY8"
+    echo "$video: decoded $pairs frames at 5120x800"
 done
 awk -F, 'NR > 1 {print ($10 < 0 ? -$10 : $10)}' pairs.csv | sort -n |
     awk -v n="$pairs" 'NR == int((95*n+99)/100) {p95=$1}
