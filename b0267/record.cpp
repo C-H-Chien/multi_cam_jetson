@@ -1,4 +1,7 @@
 #include "sync.hpp"
+#ifdef HAVE_X264
+#include "h264.hpp"
+#endif
 #include <opencv2/imgcodecs.hpp>
 
 #include <atomic>
@@ -12,6 +15,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 using namespace b0267;
@@ -24,7 +28,9 @@ void interrupt(int) { interrupted = 1; }
 
 struct Options {
     fs::path out;
-    int seconds = 0, quality = 70, exposure = 400;
+    std::string codec = "mjpeg";
+    int seconds = 0, exposure = 400;
+    std::optional<int> quality, crf;
 };
 
 Options parse(int argc, char** argv) {
@@ -32,12 +38,18 @@ Options parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string key = argv[i];
         if (key == "--help") {
-            std::cout << "record.sh [--seconds N] [--out NEW_DIR] [--quality 1..100] [--exposure 1..1000]\n"
+            std::cout << "record.sh [--seconds N] [--out NEW_DIR] [--exposure 1..1000]\n"
+                         "          [--codec mjpeg --quality 1..100 | --codec h264 --crf 1..51]\n"
                          "Record /dev/video0 and /dev/video1 at " << fps << " fps. Default: until Ctrl+C.\n";
             std::exit(0);
         }
         if (++i == argc) throw std::runtime_error("Missing value for " + key);
         std::string value = argv[i];
+        if (key == "--codec") {
+            if (value != "mjpeg" && value != "h264") throw std::runtime_error("Unknown codec: " + value);
+            o.codec = value;
+            continue;
+        }
         if (key == "--out") {
             o.out = value;
             continue;
@@ -49,9 +61,15 @@ Options parse(int argc, char** argv) {
             throw std::runtime_error("Expected a positive integer for " + key);
         if (key == "--seconds") o.seconds = n;
         else if (key == "--quality" && n <= 100) o.quality = n;
+        else if (key == "--crf" && n <= 51) o.crf = n;
         else if (key == "--exposure" && n <= 1000) o.exposure = n;
         else throw std::runtime_error("Invalid option or range: " + key + " " + value);
     }
+    if ((o.codec == "h264" && o.quality) || (o.codec == "mjpeg" && o.crf))
+        throw std::runtime_error("Use --quality for MJPEG and --crf for H.264");
+#ifndef HAVE_X264
+    if (o.codec == "h264") throw std::runtime_error("H.264 needs libx264-dev. Install it and rebuild.");
+#endif
     if (o.out.empty()) {
         auto now = std::time(nullptr);
         char name[32];
@@ -100,7 +118,7 @@ public:
                     timing->observe(camera, frame);
                     if (!recording) continue;
 
-                    // Tegra MMAP memory is slow for JPEG's repeated reads. Copy once
+                    // Tegra MMAP memory is slow for repeated encoder reads. Copy once
                     // and return the driver buffer independently of encoder latency.
                     Image image{frame.sequence, frame.eof_ns, cv::Mat(height, width, CV_8UC1)};
                     std::memcpy(image.pixels.data, frame.pixels, width * height);
@@ -142,39 +160,49 @@ std::ofstream output(const fs::path& path) {
 struct Encoded {
     unsigned sequence;
     int64_t eof_ns;
-    std::vector<unsigned char> jpeg;
+    std::vector<unsigned char> bytes;
 };
 
-Encoded encode(const Image& image, int quality) {
+Encoded jpeg(const Image& image, int quality) {
     Encoded result{image.sequence, image.eof_ns, {}};
-    if (!cv::imencode(".jpg", image.pixels, result.jpeg, {cv::IMWRITE_JPEG_QUALITY, quality}))
+    if (!cv::imencode(".jpg", image.pixels, result.bytes, {cv::IMWRITE_JPEG_QUALITY, quality}))
         throw std::runtime_error("JPEG encoding failed");
     return result;
 }
 
 void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession& session,
             std::atomic<bool>& recording) {
-    auto left = output(o.out / "board0.mjpeg");
-    auto right = output(o.out / "board1.mjpeg");
+#ifdef HAVE_X264
+    std::optional<H264Encoder> enc0, enc1;
+    if (o.codec == "h264") {
+        enc0.emplace(o.crf.value_or(23));
+        enc1.emplace(o.crf.value_or(23));
+    }
+#endif
+    auto left = output(o.out / ("board0." + o.codec));
+    auto right = output(o.out / ("board1." + o.codec));
     auto csv = output(o.out / "pairs.csv");
     csv << "pair,seq0,eof0_ns,offset0,bytes0,seq1,eof1_ns,offset1,bytes1,delta_ns\n";
-    std::cout << "B-CamSync ready. Recording " << fs::absolute(o.out) << std::endl;
+    std::cout << "B-CamSync ready. Recording " << o.codec << " to " << fs::absolute(o.out) << std::endl;
     recording = true;
     using Pair = std::pair<Encoded, Encoded>;
     std::deque<std::future<Pair>> pending;
     int64_t count = 0;
-    auto write_pair = [&] {
-        auto [x, y] = pending.front().get();
-        pending.pop_front();
+    auto write_pair = [&](const Encoded& x, const Encoded& y) {
         auto delta = y.eof_ns - x.eof_ns;
         auto pos0 = left.tellp(), pos1 = right.tellp();
-        left.write(reinterpret_cast<const char*>(x.jpeg.data()), x.jpeg.size());
-        right.write(reinterpret_cast<const char*>(y.jpeg.data()), y.jpeg.size());
-        csv << count << ',' << x.sequence << ',' << x.eof_ns << ',' << pos0 << ',' << x.jpeg.size()
-            << ',' << y.sequence << ',' << y.eof_ns << ',' << pos1 << ',' << y.jpeg.size()
+        left.write(reinterpret_cast<const char*>(x.bytes.data()), x.bytes.size());
+        right.write(reinterpret_cast<const char*>(y.bytes.data()), y.bytes.size());
+        csv << count << ',' << x.sequence << ',' << x.eof_ns << ',' << pos0 << ',' << x.bytes.size()
+            << ',' << y.sequence << ',' << y.eof_ns << ',' << pos1 << ',' << y.bytes.size()
             << ',' << delta << '\n';
         if (++count % fps == 0)
             std::cout << count << " pairs, EOF delta " << delta / 1000 << " us" << std::endl;
+    };
+    auto drain_jpeg = [&] {
+        auto pair = pending.front().get();
+        pending.pop_front();
+        write_pair(pair.first, pair.second);
     };
     for (int64_t i = 0; !interrupted && (!o.seconds || i < int64_t(o.seconds) * fps); ++i) {
         auto x = a.take(), y = b.take();
@@ -188,13 +216,22 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
         if (!status.ready || std::abs(delta) > 1000000)
             throw std::runtime_error("Lost synchronization at pair " + std::to_string(i) +
                                      ", delta_ns=" + std::to_string(delta) + " " + status.fault);
-        pending.push_back(std::async(std::launch::async, [x, y, &o] {
-            return Pair{encode(x, o.quality), encode(y, o.quality)};
+#ifdef HAVE_X264
+        if (enc0) {
+            // Parallelize across boards. Keep successive frames on each encoder ordered.
+            auto first = std::async(std::launch::async, [&] { return enc0->encode(x.pixels.data, i); });
+            auto second = enc1->encode(y.pixels.data, i);
+            write_pair({x.sequence, x.eof_ns, first.get()}, {y.sequence, y.eof_ns, std::move(second)});
+            continue;
+        }
+#endif
+        pending.push_back(std::async(std::launch::async, [x, y, quality = o.quality.value_or(70)] {
+            return Pair{jpeg(x, quality), jpeg(y, quality)};
         }));
-        if (pending.size() == 4) write_pair();
+        if (pending.size() == 4) drain_jpeg();
     }
     recording = false;
-    while (!pending.empty()) write_pair();
+    while (!pending.empty()) drain_jpeg();
     left.close();
     right.close();
     csv.close();
