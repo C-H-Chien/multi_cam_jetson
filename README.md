@@ -7,6 +7,8 @@ This repository is home to various code that works with multiple Arducam cameras
 The python code `arducam_pair_displayer.py` demonstrates how eight images are read using two quadrascopic cameras connected to the two CSI-MIPI interfaces on the Jetson side. Pressing `g` with root previlege enables saving 8 images to a specified output directory.
 
 ## Recording images
+For two B0267 boards on Jetson, use the [standalone B-CamSync recorder](b0267/README.md). Run `./b0267/record.sh --seconds 10` to save two full-width grayscale MJPEG streams and a paired frame index at 40 fps.
+
 Recording images is essential for downstream multi-camera applications, but data travelling for saving images drops the FPS. This can be resolved by opening multiple threads to enable parallel processing. A pilot experiment showed that streaming 4 images and recorded as one single video (cascaded images in a row), with specific timestamps for each image written in a file, achieves the original 45 FPS. Refer to the `recorder` folder for more information.
 
 ## Tasks applied to the captured images
