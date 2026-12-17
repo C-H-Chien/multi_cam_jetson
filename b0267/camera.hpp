@@ -15,9 +15,14 @@
 #include <vector>
 
 namespace b0267 {
-constexpr int width = 5120, height = 800, fps = 40;
-constexpr int base_lines = 1020;
+constexpr int width = 5120, height = 800, fps = 30;
+constexpr int64_t period_ns = 1000000000 / fps;
+constexpr int base_lines = 1360;
 constexpr double line_us = 24.5;
+
+constexpr bool valid_interval(int64_t ns) {
+    return ns >= period_ns - 250000 && ns <= period_ns + 250000;
+}
 
 struct Frame {
     unsigned sequence;
@@ -122,15 +127,15 @@ public:
             auto frame = next();
             auto dt = frame.eof_ns - prev.eof_ns;
             bool clean = prev.pixels && frame.pixels && frame.sequence == prev.sequence + 1 &&
-                         dt >= 24700000 && dt <= 25250000;
+                         valid_interval(dt);
             consecutive = clean ? consecutive + 1 : 0;
             if (consecutive == 8) {
-                if (lines() != base_lines) throw std::runtime_error(path + ": unexpected 40 fps VTS");
+                if (lines() != base_lines) throw std::runtime_error(path + ": unexpected baseline VTS");
                 return;
             }
             prev = frame;
         }
-        throw std::runtime_error(path + ": cannot establish 40 fps");
+        throw std::runtime_error(path + ": cannot establish " + std::to_string(fps) + " fps");
     }
 
     Frame next() {

@@ -8,7 +8,7 @@
 #include <mutex>
 
 namespace b0267 {
-constexpr int period_us = 1000000 / fps;
+constexpr int period_us = period_ns / 1000;
 constexpr int limit_us = 49; // Two VTS lines on either side of the measured baseline.
 
 inline bcamsync::SyncConfig config() {
@@ -106,7 +106,7 @@ public:
             if (!history.empty()) {
                 const auto& last = history.back();
                 auto dt = stamp - last.timestamp_ns;
-                if (frame.sequence != last.camera_sequence + 1 || dt < 24700000 || dt > 25250000)
+                if (frame.sequence != last.camera_sequence + 1 || !valid_interval(dt))
                     throw std::runtime_error(id + ": discontinuity at sequence " + std::to_string(frame.sequence));
             }
             history.push_back({frame.sequence, frame.eof_ns, stamp, clock.span_ns,

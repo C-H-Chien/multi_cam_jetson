@@ -33,7 +33,7 @@ Options parse(int argc, char** argv) {
         std::string key = argv[i];
         if (key == "--help") {
             std::cout << "record.sh [--seconds N] [--out NEW_DIR] [--quality 1..100] [--exposure 1..1000]\n"
-                         "Record /dev/video0 and /dev/video1 at 40 fps. Default: until Ctrl+C.\n";
+                         "Record /dev/video0 and /dev/video1 at " << fps << " fps. Default: until Ctrl+C.\n";
             std::exit(0);
         }
         if (++i == argc) throw std::runtime_error("Missing value for " + key);
@@ -180,8 +180,8 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
         auto x = a.take(), y = b.take();
         // The start flag can land between callbacks of one pair. Only trim at entry.
         if (!i) {
-            if (x.eof_ns + 12500000 < y.eof_ns) x = a.take();
-            else if (y.eof_ns + 12500000 < x.eof_ns) y = b.take();
+            if (x.eof_ns + period_ns / 2 < y.eof_ns) x = a.take();
+            else if (y.eof_ns + period_ns / 2 < x.eof_ns) y = b.take();
         }
         auto delta = y.eof_ns - x.eof_ns;
         auto status = session.status();
