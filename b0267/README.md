@@ -6,32 +6,34 @@ Run these commands on the Jetson from the repository root. Each board supplies o
 
 Install CMake 3.18+, a C++17 compiler, OpenCV development files with JPEG support, and the [B-CamSync core library](https://github.com/Brown-LEMS/B-CamSync/blob/main/docs/installation.md). The script builds the executable in `b0267/build` and links directly to `BCamSync::bcamsync`. It requires neither Python at runtime nor the managed capture add-on. The user must have read/write access to both camera devices.
 
+The default is **H.264 at 30 fps**. Install `libx264-dev` before the first build and `ffmpeg` for its `ffprobe` verifier. CMake detects x264 at configure time.
+
 For the tested ARM64 wheel installation, point CMake at the directory containing `include/bcamsync` and `lib/cmake/BCamSync` before the first build. Adjust the path for your installation. A standard system CMake prefix needs no export.
 
 ```sh
 export CMAKE_PREFIX_PATH="$HOME/bcam-env/lib/python3.11/site-packages"
-./b0267/record.sh --seconds 10 --out recordings/test01
-./b0267/verify.sh recordings/test01
+./b0267/record.sh --seconds 60 --out recordings/h264-demo
+./b0267/verify.sh recordings/h264-demo
 ```
 
-For software H.264, install `libx264-dev` before running the script and `ffmpeg` for its `ffprobe` verifier. CMake detects the x264 headers and library at configure time. An H.264 request fails explicitly if the build lacks x264.
+To record MJPEG, select it explicitly. This mode can run without x264.
 
 ```sh
-./b0267/record.sh --codec h264 --seconds 60 --out recordings/test02
-./b0267/verify.sh recordings/test02
+./b0267/record.sh --codec mjpeg --seconds 10 --out recordings/mjpeg-demo
+./b0267/verify.sh recordings/mjpeg-demo
 ```
 
 For continuous recording, omit `--seconds` and press Ctrl+C to finish pending pairs and close the files. The default output directory is `recordings/YYYYMMDD-HHMMSS` under the current directory. An explicit `--out` must name a new directory. Check free space before long runs.
 
 - `--seconds N` saves N × 30 pairs after B-CamSync reports ready. Calibration time is excluded.
-- `--codec mjpeg` is the default. `--quality N` controls JPEG quality from 1 through 100, default 70.
-- `--codec h264` uses two CPU encoders. `--crf N` sets the x264 constant rate factor from 1 through 51, default 23. Lower values retain more detail and generally increase file size.
+- `--codec h264` is the default and uses two CPU encoders. `--crf N` sets the x264 constant rate factor from 1 through 51, default 23. Lower values retain more detail and generally increase file size.
+- With `--codec mjpeg`, `--quality N` controls JPEG quality from 1 through 100, default 70.
 - `--exposure N` sets both boards' V4L2 exposure control after streaming begins, default 400. The recorder accepts 1 through 1000 to leave room for frame-length adjustments.
 
 ## Files and checks
 
-- `board0.mjpeg` and `board1.mjpeg` contain consecutive grayscale JPEGs in pair order. For playback with FFplay, use `ffplay -f mjpeg -framerate 30 recordings/test01/board0.mjpeg`.
-- `board0.h264` and `board1.h264` contain Annex B elementary streams. Play with `ffplay recordings/test02/board0.h264`. To seek to a specific frame, decode from the preceding keyframe. The maximum keyframe interval is 60 frames.
+- `board0.mjpeg` and `board1.mjpeg` contain consecutive grayscale JPEGs in pair order. For playback with FFplay, use `ffplay -f mjpeg -framerate 30 recordings/mjpeg-demo/board0.mjpeg`.
+- `board0.h264` and `board1.h264` contain Annex B elementary streams. Play with `ffplay recordings/h264-demo/board0.h264`. To seek to a specific frame, decode from the preceding keyframe. The maximum keyframe interval is 60 frames.
 - `pairs.csv` has one row per pair, starting at zero. For each board it gives the driver sequence, original V4L2 end-of-frame timestamp in nanoseconds, byte offset and encoded byte count. `delta_ns` is board 1 time minus board 0 time. Use these timestamps for timing analysis.
 - `verify.sh` checks sequence continuity, cadence, timestamp differences, index offsets and file sizes. For H.264, it uses FFprobe to decode each frame and compare dimensions, packet positions and sizes with the index. For MJPEG, it uses GStreamer tools with `jpegparse` and `jpegdec` to check total decoded GRAY8 output sizes. For earlier 40 fps recordings, run `./b0267/verify.sh RECORDING_DIR 40`.
 
