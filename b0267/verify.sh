@@ -2,13 +2,20 @@
 # Check the index and decode both streams independently of the recorder.
 set -euo pipefail
 export LC_ALL=C
-cd "${1:?usage: verify.sh RECORDING_DIR}"
-pairs=$(awk -F, -v size0="$(stat -c %s board0.mjpeg)" -v size1="$(stat -c %s board1.mjpeg)" '
+cd "${1:?usage: verify.sh RECORDING_DIR [30|40]}"
+fps=${2:-30}
+if [[ $fps != 30 && $fps != 40 ]]; then
+    echo "Expected 30 or 40 fps" >&2
+    exit 1
+fi
+pairs=$(awk -F, -v fps="$fps" -v size0="$(stat -c %s board0.mjpeg)" -v size1="$(stat -c %s board1.mjpeg)" '
+    BEGIN { period=int(1e9/fps) }
+    function valid(dt) { return dt >= period-250000 && dt <= period+250000 }
     NR == 1 { next }
     NF != 10 || $1 != NR-2 || $4 != pos0+0 || $8 != pos1+0 || $5 <= 0 || $9 <= 0 ||
         $7-$3 != $10 || $10 < -1000000 || $10 > 1000000 ||
         (NR > 2 && ($2 != seq0+1 || $6 != seq1+1 ||
-          $3-t0 < 24700000 || $3-t0 > 25250000 || $7-t1 < 24700000 || $7-t1 > 25250000)) {
+          !valid($3-t0) || !valid($7-t1))) {
         print "Invalid index at line " NR > "/dev/stderr"
         bad=1
         exit 1
