@@ -23,7 +23,7 @@ To record MJPEG, select it explicitly. This mode can run without x264.
 ./b0267/verify.sh recordings/mjpeg-demo
 ```
 
-For continuous recording, omit `--seconds` and press Ctrl+C to finish pending pairs and close the files. The default output directory is `recordings/YYYYMMDD-HHMMSS` under the current directory. An explicit `--out` must name a new directory. Check free space before long runs.
+For continuous recording, omit `--seconds` and press Ctrl+C to finish pending pairs and close the files. Wait for `Saved N pairs` before removing storage. The default output directory is `recordings/YYYYMMDD-HHMMSS` under the current directory. An explicit `--out` must name a new directory. Check free space before long runs.
 
 - `--seconds N` saves N × 30 pairs after B-CamSync reports ready. Calibration time is excluded.
 - `--codec h264` is the default and uses two CPU encoders. `--crf N` sets the x264 constant rate factor from 1 through 51, default 23. Lower values retain more detail and generally increase file size.
@@ -49,4 +49,6 @@ The adapter targets the Arducam Jetson driver and B0267 mode tested on L4T R36.5
 
 The [B-CamSync session](https://github.com/Brown-LEMS/B-CamSync/blob/main/docs/integration.md) receives original EOF timestamps and their mapping from the Tegra system counter to boot time. Capture continues during session shutdown so the library can restore baseline timing. A requested-stop warning from B-CamSync is expected after saving.
 
-Recording stops with an error on a frame discontinuity, loss of readiness, a pair over 1 ms apart, or a full queue. Inspect partial output with the verifier before using it. The measured differences describe driver EOF timing. Measuring optical exposure alignment requires a shared optical target.
+A dedicated writer saves both streams and the CSV in pair order. During storage stalls the queue grows on demand up to 2 GiB of encoded buffers. A `Slow write` message reports a pair that took at least 250 ms to write. Progress counts written pairs, so it can pause while capture continues.
+
+Recording stops with an error on a frame discontinuity, loss of readiness, a pair over 1 ms apart, or a full queue. The error distinguishes an eight-frame raw capture backlog from a full encoded write queue. Inspect partial output with the verifier before using it. The measured differences describe driver EOF timing. Measuring optical exposure alignment requires a shared optical target.
