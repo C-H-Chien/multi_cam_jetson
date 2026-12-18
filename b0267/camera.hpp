@@ -15,13 +15,33 @@
 #include <vector>
 
 namespace b0267 {
-constexpr int width = 5120, height = 800, fps = 30;
-constexpr int64_t period_ns = 1000000000 / fps;
-constexpr int base_lines = 1360;
+constexpr int width = 5120, height = 800;
+constexpr int default_fps = 45;
 constexpr double line_us = 24.5;
 
-constexpr bool valid_interval(int64_t ns) {
-    return ns >= period_ns - 250000 && ns <= period_ns + 250000;
+struct CaptureMode {
+    int fps;
+    int base_lines;
+
+    int64_t period_ns() const { return 1000000000 / fps; }
+
+    bool valid_interval(int64_t ns) const {
+        return ns >= period_ns() - 250000 && ns <= period_ns() + 250000;
+    }
+
+    bool valid_lines(int lines) const {
+        return lines >= base_lines - 2 && lines <= base_lines + 2;
+    }
+};
+
+// VTS values read back on the Jetson in 5120x800 GREY mode.
+inline CaptureMode capture_mode(int fps) {
+    switch (fps) {
+        case 30: return {30, 1360};
+        case 40: return {40, 1020};
+        case 45: return {45, 908};
+        default: throw std::runtime_error("--fps must be 30, 40 or 45");
+    }
 }
 
 struct Frame {
@@ -38,6 +58,7 @@ constexpr unsigned frame_rate = V4L2_CID_USER_BASE + 0x1006;
 
 class Camera {
     const std::string path;
+    const CaptureMode mode;
     int fd;
     std::vector<v4l2_buffer> buffers;
     std::vector<void*> mappings;
@@ -59,7 +80,8 @@ class Camera {
     }
 
 public:
-    explicit Camera(std::string device) : path(device), fd(open(path.c_str(), O_RDWR | O_NONBLOCK)) {
+    Camera(std::string device, CaptureMode mode)
+        : path(device), mode(mode), fd(open(path.c_str(), O_RDWR | O_NONBLOCK)) {
         if (fd < 0) throw std::system_error(errno, std::generic_category(), path);
     }
     Camera(const Camera&) = delete;
@@ -118,7 +140,7 @@ public:
     void warmup(int shutter) {
         // Drain two buffer rotations. The Jetson driver resets controls during startup.
         for (size_t i = 0; i < 2 * buffers.size(); ++i) next();
-        v4l2_control speed{frame_rate, fps}, light{V4L2_CID_EXPOSURE, shutter};
+        v4l2_control speed{frame_rate, mode.fps}, light{V4L2_CID_EXPOSURE, shutter};
         call(VIDIOC_S_CTRL, &speed);
         call(VIDIOC_S_CTRL, &light);
         int consecutive = 0;
@@ -127,15 +149,15 @@ public:
             auto frame = next();
             auto dt = frame.eof_ns - prev.eof_ns;
             bool clean = prev.pixels && frame.pixels && frame.sequence == prev.sequence + 1 &&
-                         valid_interval(dt);
+                         mode.valid_interval(dt);
             consecutive = clean ? consecutive + 1 : 0;
             if (consecutive == 8) {
-                if (lines() != base_lines) throw std::runtime_error(path + ": unexpected baseline VTS");
+                if (lines() != mode.base_lines) throw std::runtime_error(path + ": unexpected baseline VTS");
                 return;
             }
             prev = frame;
         }
-        throw std::runtime_error(path + ": cannot establish " + std::to_string(fps) + " fps");
+        throw std::runtime_error(path + ": cannot establish " + std::to_string(mode.fps) + " fps");
     }
 
     Frame next() {
@@ -162,7 +184,7 @@ public:
 
     // All supported corrections stay in the same high byte of the frame length.
     void set_lines(int lines) {
-        if (lines < base_lines - 2 || lines > base_lines + 2)
+        if (!mode.valid_lines(lines))
             throw std::runtime_error(path + ": VTS outside calibrated range");
         Register reg{0x380f, static_cast<uint16_t>(lines & 0xff)};
         call(write_reg, &reg);

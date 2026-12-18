@@ -2,10 +2,10 @@
 # Check the index and decode both streams independently of the recorder.
 set -euo pipefail
 export LC_ALL=C
-cd "${1:?usage: verify.sh RECORDING_DIR [30|40]}"
-fps=${2:-30}
-if [[ $fps != 30 && $fps != 40 ]]; then
-    echo "Expected 30 or 40 fps" >&2
+cd "${1:?usage: verify.sh RECORDING_DIR [30|40|45]}"
+fps=${2:-45}
+if [[ $fps != 30 && $fps != 40 && $fps != 45 ]]; then
+    echo "Expected 30, 40 or 45 fps" >&2
     exit 1
 fi
 codec=mjpeg
@@ -38,6 +38,11 @@ pairs=$(awk -F, -v fps="$fps" -v size0="$size0" -v size1="$size1" '
 for board in 0 1; do
     video="board$board.$codec"
     if [[ $codec == h264 ]]; then
+        rate=$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$video")
+        if [[ $rate != "$fps/1" ]]; then
+            echo "$video: expected $fps fps, got $rate" >&2
+            exit 1
+        fi
         ffprobe -v error -show_entries frame=width,height,pkt_pos,pkt_size -of compact=p=0 "$video" |
             awk -F'|' -v col=$((4+4*board)) -v n="$pairs" -v file="$video" '
                 BEGIN { getline header < "pairs.csv" }

@@ -29,6 +29,7 @@ void interrupt(int) { interrupted = 1; }
 struct Options {
     fs::path out;
     std::string codec = "h264";
+    CaptureMode mode = capture_mode(default_fps);
     int seconds = 0, exposure = 400;
     std::optional<int> quality, crf;
 };
@@ -38,9 +39,9 @@ Options parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string key = argv[i];
         if (key == "--help") {
-            std::cout << "record.sh [--seconds N] [--out NEW_DIR] [--exposure 1..1000]\n"
+            std::cout << "record.sh [--fps 30|40|45] [--seconds N] [--out NEW_DIR] [--exposure 1..1000]\n"
                          "          [--codec h264 [--crf 1..51] | --codec mjpeg [--quality 1..100]]\n"
-                         "By default, record both boards in H.264 at " << fps << " fps until Ctrl+C.\n";
+                         "By default, record both boards in H.264 at " << default_fps << " fps until Ctrl+C.\n";
             std::exit(0);
         }
         if (++i == argc) throw std::runtime_error("Missing value for " + key);
@@ -59,7 +60,8 @@ Options parse(int argc, char** argv) {
         auto [p, ec] = std::from_chars(value.data(), end, n);
         if (ec != std::errc{} || p != end || n < 1)
             throw std::runtime_error("Expected a positive integer for " + key);
-        if (key == "--seconds") o.seconds = n;
+        if (key == "--fps") o.mode = capture_mode(n);
+        else if (key == "--seconds") o.seconds = n;
         else if (key == "--quality" && n <= 100) o.quality = n;
         else if (key == "--crf" && n <= 51) o.crf = n;
         else if (key == "--exposure" && n <= 1000) o.exposure = n;
@@ -98,9 +100,9 @@ class Stream {
 public:
     std::shared_ptr<Timing> timing;
 
-    Stream(int index, CounterMapping clock)
-        : camera("/dev/video" + std::to_string(index)),
-          timing(std::make_shared<Timing>("board" + std::to_string(index), clock)) {
+    Stream(int index, CounterMapping clock, CaptureMode mode)
+        : camera("/dev/video" + std::to_string(index), mode),
+          timing(std::make_shared<Timing>("board" + std::to_string(index), clock, mode)) {
         camera.start();
     }
 
@@ -170,23 +172,25 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
 #ifdef HAVE_X264
     std::optional<H264Encoder> enc0, enc1;
     if (o.codec == "h264") {
-        enc0.emplace(o.crf.value_or(23));
-        enc1.emplace(o.crf.value_or(23));
+        enc0.emplace(o.crf.value_or(23), o.mode.fps);
+        enc1.emplace(o.crf.value_or(23), o.mode.fps);
     }
 #endif
-    std::cout << "B-CamSync ready. Recording " << o.codec << " to " << fs::absolute(o.out) << std::endl;
+    std::cout << "B-CamSync ready. Recording " << o.codec << " at " << o.mode.fps
+              << " fps to " << fs::absolute(o.out) << std::endl;
     recording = true;
     std::deque<std::future<Pair>> pending;
     auto drain_jpeg = [&] {
         writer.submit(pending.front().get());
         pending.pop_front();
     };
-    for (int64_t i = 0; !interrupted && (!o.seconds || i < int64_t(o.seconds) * fps); ++i) {
+    for (int64_t i = 0; !interrupted && (!o.seconds || i < int64_t(o.seconds) * o.mode.fps); ++i) {
         auto x = a.take(), y = b.take();
         // The start flag can land between callbacks of one pair. Only trim at entry.
         if (!i) {
-            if (x.eof_ns + period_ns / 2 < y.eof_ns) x = a.take();
-            else if (y.eof_ns + period_ns / 2 < x.eof_ns) y = b.take();
+            const auto half_period = o.mode.period_ns() / 2;
+            if (x.eof_ns + half_period < y.eof_ns) x = a.take();
+            else if (y.eof_ns + half_period < x.eof_ns) y = b.take();
         }
         auto delta = y.eof_ns - x.eof_ns;
         auto status = session.status();
@@ -215,7 +219,7 @@ void run(const Options& o) {
     if (!fs::create_directories(o.out)) throw std::runtime_error("Output exists: " + o.out.string());
     CounterMapping clock;
     std::atomic<bool> recording{false};
-    Stream a(0, clock), b(1, clock);
+    Stream a(0, clock, o.mode), b(1, clock, o.mode);
     a.start(o, recording);
     b.start(o, recording);
     while (!interrupted && (a.timing->snapshot().frames.empty() || b.timing->snapshot().frames.empty())) {
@@ -225,7 +229,7 @@ void run(const Options& o) {
     }
     if (interrupted) return;
 
-    bcamsync::SyncSession session(config(), "jetson", {{"board0", a.timing}, {"board1", b.timing}});
+    bcamsync::SyncSession session(config(o.mode.fps), "jetson", {{"board0", a.timing}, {"board1", b.timing}});
     session.start();
     const auto end = std::chrono::steady_clock::now() + 90s;
     while (!interrupted) {
@@ -234,7 +238,7 @@ void run(const Options& o) {
         auto status = session.status();
         if (!status.fault.empty()) throw std::runtime_error(status.fault);
         if (status.ready) {
-            PairWriter writer(o.out, o.codec, fps);
+            PairWriter writer(o.out, o.codec, o.mode.fps);
             try {
                 record(o, a, b, session, recording, writer);
             } catch (...) {
