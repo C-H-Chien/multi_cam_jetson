@@ -99,12 +99,8 @@ void record(const Options& o, Stream& a, Stream& b, const bcamsync::SyncSession&
     };
     for (int64_t i = 0; !interrupted && (!o.seconds || i < int64_t(o.seconds) * o.mode.fps); ++i) {
         auto x = a.take(), y = b.take();
-        // The start flag can land between callbacks of one pair. Only trim at entry.
-        if (!i) {
-            const auto half_period = o.mode.period_ns() / 2;
-            if (x.eof_ns + half_period < y.eof_ns) x = a.take();
-            else if (y.eof_ns + half_period < x.eof_ns) y = b.take();
-        }
+        // Only trim at entry. Every subsequent pair must be consecutive.
+        if (!i) align_frames(a, b, x, y, o.mode);
         auto delta = y.eof_ns - x.eof_ns;
         auto status = session.status();
         if (!status.ready || std::abs(delta) > 1000000)
@@ -135,11 +131,7 @@ void run(const Options& o) {
     Stream a(0, clock, o.mode), b(1, clock, o.mode);
     a.start(o, recording);
     b.start(o, recording);
-    while (!interrupted && (a.timing->snapshot().frames.empty() || b.timing->snapshot().frames.empty())) {
-        a.check();
-        b.check();
-        std::this_thread::sleep_for(20ms);
-    }
+    wait_for_cameras(a, b, interrupted);
     if (interrupted) return;
 
     bcamsync::SyncSession session(config(o.mode.fps), "jetson", {{"board0", a.timing}, {"board1", b.timing}});

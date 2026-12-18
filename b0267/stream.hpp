@@ -7,6 +7,7 @@
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstring>
 #include <deque>
 #include <exception>
@@ -44,6 +45,8 @@ struct Image {
     cv::Mat pixels;
 };
 
+enum class Delivery { ordered, latest };
+
 // Both capture threads stay live while SyncSession stops and restores controls.
 class Stream {
     Camera camera;
@@ -68,23 +71,25 @@ public:
         if (worker.joinable()) worker.join();
     }
 
-    void start(const CaptureOptions& o, std::atomic<bool>& recording) {
-        worker = std::thread([this, exposure = o.exposure, &recording] {
+    void start(const CaptureOptions& o, std::atomic<bool>& enabled, Delivery delivery = Delivery::ordered) {
+        worker = std::thread([this, exposure = o.exposure, &enabled, delivery] {
             try {
                 camera.warmup(exposure);
                 while (running) {
                     auto frame = camera.next();
                     timing->observe(camera, frame);
-                    if (!recording) continue;
+                    if (!enabled) continue;
 
                     // Tegra MMAP memory is slow for repeated encoder reads. Copy once
                     // and return the driver buffer independently of encoder latency.
                     Image image{frame.sequence, frame.eof_ns, cv::Mat(height, width, CV_8UC1)};
                     std::memcpy(image.pixels.data, frame.pixels, width * height);
                     std::lock_guard guard(lock);
-                    if (images.size() == 8) {
+                    if (delivery == Delivery::latest) {
+                        images.clear();
+                    } else if (images.size() == 8) {
                         // Stop feeding the encoder, but keep timing live through session.stop().
-                        recording = false;
+                        enabled = false;
                         failure = std::make_exception_ptr(std::runtime_error(
                             "Raw capture queue full (8 frames) at sequence " + std::to_string(frame.sequence)));
                         changed.notify_one();
@@ -116,4 +121,19 @@ public:
         return result;
     }
 };
+
+inline void wait_for_cameras(Stream& a, Stream& b, const volatile std::sig_atomic_t& interrupted) {
+    while (!interrupted && (a.timing->snapshot().frames.empty() || b.timing->snapshot().frames.empty())) {
+        a.check();
+        b.check();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+// A start or refresh can straddle two frames. Advance the older board once.
+inline void align_frames(Stream& a, Stream& b, Image& x, Image& y, CaptureMode mode) {
+    const auto half_period = mode.period_ns() / 2;
+    if (x.eof_ns + half_period < y.eof_ns) x = a.take();
+    else if (y.eof_ns + half_period < x.eof_ns) y = b.take();
+}
 } // namespace b0267
