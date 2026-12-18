@@ -4,21 +4,36 @@ Run these commands on the Jetson from the repository root. Each board supplies o
 
 ## Quick start
 
-Install CMake 3.18+, a C++17 compiler, OpenCV development files with JPEG support, and the [B-CamSync core library](https://github.com/Brown-LEMS/B-CamSync/blob/main/docs/installation.md). The script builds the executable in `b0267/build` and links directly to `BCamSync::bcamsync`. It requires neither Python at runtime nor the managed capture add-on. The user must have read/write access to both camera devices.
+Use an ARM64 Jetson running JetPack 6 (Ubuntu 22.04) with working Arducam drivers and read/write access to both cameras. The build uses CMake 3.18+, Make, a C++17 compiler, OpenCV development files with JPEG, image processing and HighGUI support, `dpkg-deb` and the system CA certificates.
 
-The default is **H.264 at 45 fps**. Install `libx264-dev` before the first build and `ffmpeg` for its `ffprobe` verifier. CMake detects x264 at configure time.
-
-For the tested ARM64 wheel installation, point CMake at the directory containing `include/bcamsync` and `lib/cmake/BCamSync` before the first build. Adjust the path for your installation. A standard system CMake prefix needs no export.
+Build once after cloning, then run the recorder directly for each session. This example records five seconds of **H.264 at 45 fps**.
 
 ```sh
-export CMAKE_PREFIX_PATH="$HOME/bcam-env/lib/python3.11/site-packages"
-./b0267/record.sh --seconds 60 --out recordings/h264-demo
-./b0267/verify.sh recordings/h264-demo
+./b0267/build.sh
+./b0267/record.sh --seconds 5
 ```
 
-Both boards use the same frame rate. Choose 30, 40 or 45 fps with `--fps`. Pass the same number to `verify.sh` when checking a non-default rate. MJPEG uses `--codec mjpeg` and can run without x264.
+`build.sh` builds both tools. CMake uses installed B-CamSync and x264 development packages when available. For missing packages it downloads the native C++ SDK from the [B-CamSync ARM64 release](https://github.com/Brown-LEMS/B-CamSync/releases/tag/rolling) and the matching x264 headers and shared library from Ubuntu. It verifies each download against the SHA-256 hashes in [jetson-deps.cmake](jetson-deps.cmake) before extracting into `b0267/build/deps/`. Downloads need network access during the build. Keep the build directory to run both tools offline. Rerun `build.sh` after source changes.
+
+## Local preview
+
+Run the preview from the Jetson desktop. Recording also works over SSH without a graphical display.
 
 ```sh
+./b0267/preview.sh
+./b0267/preview.sh --fps 40 --exposure 400
+```
+
+One resizable window shows all eight views with `/dev/video0` on top and `/dev/video1` below. The preview shows live frames while B-CamSync aligns the cameras and writes no files. It uses the same `--fps` and `--exposure` settings as the recorder, defaulting to 45 fps and exposure 400. Press Q or Esc to release the cameras before starting a recording.
+
+## Recording and verification
+
+Both boards use the same frame rate. Choose 30, 40 or 45 fps with `--fps`. Pass the same number to `verify.sh` when checking a non-default rate. Verification is optional and needs FFmpeg's `ffprobe` for H.264 or GStreamer for MJPEG.
+
+```sh
+./b0267/record.sh --seconds 60 --out recordings/h264-demo
+./b0267/verify.sh recordings/h264-demo
+
 ./b0267/record.sh --fps 40 --seconds 10 --out recordings/h264-40
 ./b0267/verify.sh recordings/h264-40 40
 
