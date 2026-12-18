@@ -7,13 +7,13 @@ This repository is home to various code that works with multiple Arducam cameras
 
 ## Synchronized recording with B-CamSync
 
-The [standalone B0267 recorder](b0267/README.md) captures eight views from two boards on Jetson Orin Nano. It waits for B-CamSync to report readiness, then saves two 5120×800 grayscale streams and a paired timestamp index in `recordings/`. The default is **H.264 at 30 fps** using software x264.
+The [standalone B0267 recorder](b0267/README.md) captures eight views from two boards on Jetson Orin Nano. Once B-CamSync reports readiness, it saves two 5120×800 grayscale streams and a paired timestamp index in `recordings/`. The default is **H.264 at 45 fps** using software x264.
 
 ```sh
 ./b0267/record.sh --seconds 60
 ```
 
-Omit `--seconds` to record until Ctrl+C. Use `--codec mjpeg` for MJPEG.
+Use `--fps 30`, `--fps 40` or `--fps 45` to set the rate for both boards. Omit `--seconds` to record until Ctrl+C. Use `--codec mjpeg` for MJPEG.
 
 ## Streaming 8 images
 The python code `arducam_pair_displayer.py` demonstrates how eight images are read using two quadrascopic cameras connected to the two CSI-MIPI interfaces on the Jetson side. Pressing `g` with root previlege enables saving 8 images to a specified output directory.
