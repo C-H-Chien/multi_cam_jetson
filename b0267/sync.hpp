@@ -8,10 +8,9 @@
 #include <mutex>
 
 namespace b0267 {
-constexpr int period_us = period_ns / 1000;
 constexpr int limit_us = 49; // Two VTS lines on either side of the measured baseline.
 
-inline bcamsync::SyncConfig config() {
+inline bcamsync::SyncConfig config(int fps) {
     bcamsync::SyncConfig cfg;
     cfg.group_id = "jetson-b0267";
     cfg.fps = fps;
@@ -47,6 +46,8 @@ struct CounterMapping {
 class Timing final : public bcamsync::SyncUnit {
     const std::string id;
     const CounterMapping clock;
+    const CaptureMode mode;
+    const int64_t period_us;
     mutable std::mutex lock;
     bcamsync::PhaseActuator actuator;
     bcamsync::PhaseActuator::Submission submitted{period_us};
@@ -59,7 +60,8 @@ class Timing final : public bcamsync::SyncUnit {
     }
 
 public:
-    Timing(std::string name, CounterMapping mapping) : id(name), clock(mapping) {}
+    Timing(std::string name, CounterMapping mapping, CaptureMode mode)
+        : id(name), clock(mapping), mode(mode), period_us(mode.period_ns() / 1000) {}
 
     void bind(const std::string& name, uint64_t number) override {
         std::lock_guard guard(lock);
@@ -97,7 +99,7 @@ public:
 
         // VTS readback describes the programmed period. Actual phase comes from EOF.
         const int lines = camera.lines();
-        if (lines < base_lines - 2 || lines > base_lines + 2)
+        if (!mode.valid_lines(lines))
             throw std::runtime_error(id + ": unexpected VTS " + std::to_string(lines));
         const auto reported = std::lround(lines * line_us);
         int target;
@@ -106,7 +108,7 @@ public:
             if (!history.empty()) {
                 const auto& last = history.back();
                 auto dt = stamp - last.timestamp_ns;
-                if (frame.sequence != last.camera_sequence + 1 || !valid_interval(dt))
+                if (frame.sequence != last.camera_sequence + 1 || !mode.valid_interval(dt))
                     throw std::runtime_error(id + ": discontinuity at sequence " + std::to_string(frame.sequence));
             }
             history.push_back({frame.sequence, frame.eof_ns, stamp, clock.span_ns,
@@ -114,7 +116,7 @@ public:
             if (history.size() > 240) history.pop_front();
             actuator.observe_duration(submitted, frame.sequence, stamp, reported);
             submitted = actuator.next(period_us, bcamsync::monotonic_ns());
-            target = base_lines + std::lround((submitted.duration_us - period_us) / line_us);
+            target = mode.base_lines + std::lround((submitted.duration_us - period_us) / line_us);
         }
         if (target != lines) {
             if (id == "board0") throw std::runtime_error("Unexpected change to reference VTS");

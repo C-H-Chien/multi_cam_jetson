@@ -9,7 +9,7 @@ class H264Encoder {
     x264_t* encoder;
 
 public:
-    explicit H264Encoder(int crf) {
+    H264Encoder(int crf, int fps) {
         x264_param_t p;
         if (x264_param_default_preset(&p, "ultrafast", "zerolatency") < 0)
             throw std::runtime_error("Invalid x264 preset");
