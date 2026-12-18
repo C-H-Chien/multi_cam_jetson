@@ -9,6 +9,8 @@ This repository is home to various code that works with multiple Arducam cameras
 
 The [standalone B0267 recorder](b0267/README.md) captures eight views from two boards on Jetson Orin Nano. Once B-CamSync reports readiness, it saves two 5120×800 grayscale streams and a paired timestamp index in `recordings/`. The default is **H.264 at 45 fps** using software x264.
 
+On a [camera-ready JetPack 6 system](b0267/README.md#quick-start), run this command from a fresh clone. The first build downloads missing B-CamSync and x264 libraries into `b0267/build/` and checks their SHA-256 hashes. Later runs reuse them.
+
 ```sh
 ./b0267/record.sh --seconds 60
 ```
